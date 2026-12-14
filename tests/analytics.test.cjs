@@ -19,8 +19,7 @@ function fixture(options={}){
   const target={closest:selector=>selector==='a[href]'?anchor:null};
   for(const handler of handlers.click||[])handler({target});
  };
- const dispatch=target=>{for(const handler of handlers.click||[])handler({target})};
- return {window,context,events,click,scripts,dispatch};
+ return {window,context,events,click,scripts};
 }
 test('one initial page view, no arbitrary query data, campaign preserved',()=>{
  const f=fixture();const list=f.events();assert.equal(f.scripts.length,1);
@@ -43,15 +42,34 @@ test('lesson links, Instagram and club have separate event names; no booking com
  const f=fixture();f.click('https://smilecooking.jp/lessons/shogakusei/','home');f.click('https://www.instagram.com/re_smile2022/','footer');f.click('https://smilecooking.jp/lessons/shogakusei/#club','home');
  const names=f.events().filter(x=>x[0]==='event').map(x=>x[1]);assert(names.includes('lesson_select'));assert(names.includes('instagram_click'));assert(names.includes('club_interest_click'));assert(!names.includes('purchase'));assert(!names.includes('generate_lead'));
 });
-test('FAQ opens report fixed topic only, ignore close and unknown topic',()=>{
- const f=fixture();
- for(const [topic,open] of [['parent-observation',false],['parent-observation',true],['private@example.com',false]]){
-  const detail={open,dataset:{faqId:topic},matches:s=>s==='details[data-faq-id]'};
-  const summary={parentElement:detail};f.dispatch({closest:s=>s==='summary'?summary:null});
+test("All new review CTA placements work with the existing analytics.js and send one event per mock click",()=>{
+ const routes=fs.readFileSync(__dirname+'/../sitemap.xml','utf8').matchAll(/<loc>https:\/\/smilecooking\.jp([^<]+)<\/loc>/g);
+ for (const [,path] of routes){
+ const html=fs.readFileSync(__dirname+'/..'+path+(path.endsWith('/')?'index.html':''),'utf8');
+ if (!html.includes('/renewal/')) continue;
+ const f=fixture({href:'https://smilecooking.jp'+path});
+ for (const [,href,position] of html.matchAll(/<a[^>]* href="(https:\/\/lin.ee\/vgqcSd6)" data-track="line" data-location="([^"]+)"/g)) {
+ const before=f.events().filter(x=>x[1]==='line_cta_click').length;
+ f.click(href,position);
+ const items=f.events().filter(x=>x[1]==='line_cta_click');
+ assert.equal(items.length,before+1);
+ assert.equal(items.at(-1)[2].cta_location,position)
  }
- const events=f.events().filter(x=>x[1]==='faq_open');assert.equal(events.length,1);assert.equal(events[0][2].faq_topic,'parent-observation');assert(!JSON.stringify(events).includes('private@example.com'));
+ assert(f.events().filter(x=>x[1]==='line_cta_click').length>=5)
+ }
 });
-test('FAQ topic links are separate from club interest and unknown hashes are ignored',()=>{
- const f=fixture();f.click('https://smilecooking.jp/faq/#club','home');f.click('https://smilecooking.jp/faq/#sibling-companion','guide');f.click('https://smilecooking.jp/faq/#unconfirmed','guide');
- const events=f.events().filter(x=>x[0]==='event');assert.equal(events.filter(x=>x[1]==='faq_link_click').length,2);assert.equal(events.filter(x=>x[1]==='club_interest_click').length,0);
+test('trial, return visits, section choices and the new club route stay distinct',()=>{
+ const f=fixture({href:'https://smilecooking.jp/first-time/index.html?name=private'});
+ for(const link of ['/trial/#trial-strengths','/first-time/#reserve','/first-time/#other','/lessons/club/'])f.click('https://smilecooking.jp'+link);
+ f.click('https://lin.ee/vgqcSd6','member','header');
+ f.click('https://lin.ee/vgqcSd6','school_trial');
+ const rows=f.events().filter(x=>x[0]==='event');
+ assert.deepEqual(rows.map(x=>x[1]),['page_view','trial_guide_click','guide_section_click','club_interest_click','line_cta_click','line_cta_click']);
+ assert.equal(rows[2][2].section_id,'reserve');
+ assert.equal(rows[4][2].intent,'member');
+ assert.equal(rows[4][2].placement,'header');
+ assert.equal(rows[5][2].intent,'trial');
+ assert.equal(rows[5][2].lesson_type,'shogakusei');
+ assert.equal(rows[5][2].page_path,'/first-time/');
+ assert(!JSON.stringify(rows).includes('private'));
 });

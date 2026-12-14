@@ -3,8 +3,7 @@
   "redirects": {
     "/about.html": "/kodawari/",
     "/access.html": "/access/",
-    "/first-time.html": "/guide/",
-    "/first-time/": "/guide/",
+    "/first-time.html": "/first-time/",
     "/price.html": "/guide/#price",
     "/price/": "/guide/#price",
     "/oyako-lesson.html": "/lessons/oyako/",
@@ -21,5 +20,8 @@
     "/lessons/2026-09/",
     "/lessons/kinenbi/"
   ],
-  "old_public_image_paths_preserved": true
+  "old_public_image_paths_preserved": true,
+  "promoted": [
+    "/first-time/"
+  ]
 }

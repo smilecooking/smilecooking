@@ -30,7 +30,8 @@
   script.async = true;
   script.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(cfg.ga4MeasurementId);
   document.head.appendChild(script);
-  const lessonOf = path => ({ '/lessons/oyako/':'oyako', '/lessons/shogakusei/':'shogakusei', '/lessons/oyatsu/':'oyatsu' }[path] || '');
+  const normalize = path => path.replace(/\/index\.html$/, '/');
+  const lessonOf = path => ({ '/lessons/club/':'club','/lessons/events/':'events','/trial/':'trial', '/lessons/oyako/':'oyako', '/lessons/shogakusei/':'shogakusei', '/lessons/oyatsu/':'oyatsu' }[normalize(path)] || '');
   const cleanToken = value => /^[a-z0-9_/-]{1,60}$/i.test(value || '') ? value : 'other';
   // Delegation covers links added by the lesson finder after page load too.
   document.addEventListener('click', event => {
@@ -39,19 +40,34 @@
     let url; try { url = new URL(link.href, location.href); } catch (_) { return; }
     let position = link.dataset.location;
     if (!position) position = link.closest('.finder-result') ? 'lesson_finder' : link.closest('header') ? 'header' : link.closest('footer') ? 'footer' : 'body';
-    const lesson = lessonOf(location.pathname) || lessonOf(url.pathname) || 'all';
+    const page = normalize(location.pathname);
+    const dest = normalize(url.pathname);
+    const isLocal = url.origin === location.origin;
+    const lesson = (isLocal && lessonOf(dest)) || lessonOf(page) || 'all';
     const values = { cta_location: cleanToken(position), lesson };
-    if (url.hostname === 'lin.ee' && url.pathname === '/vgqcSd6') send('line_cta_click', values);
+    if (url.hostname === 'lin.ee' && url.pathname === '/vgqcSd6') {
+      const cta = values.cta_location;
+      const placement = link.closest('header') ? 'header' : link.closest('footer') ? 'footer' :
+        link.closest('.dock') ? 'sticky' : link.closest('.final') ? 'end' : 'body';
+      const lesson_type = ({parent_trial:'oyako',school_trial:'shogakusei'})[cta] || lesson;
+      const intent = ['member','footer'].includes(cta) ? 'member' :
+        /^(hero|header|trial_hero|trial_seven|trial_intro|trial_final|home_final|mobile_fixed|detail_final|parent_trial|school_trial|guide_start|catalog)$/.test(cta) ? 'trial' :
+        /consult|help|options|contact|cancel|policy|parking|access/.test(cta) ? 'consult' : 'information';
+      send('line_cta_click', { ...values, page_path:page, cta_id:cta, placement, lesson_type, intent });
+    }
     else if (url.hostname === 'www.instagram.com' || url.hostname === 'instagram.com') send('instagram_click', values);
-    else if (url.origin === location.origin && url.pathname === '/lessons/shogakusei/' && url.hash === '#club') send('club_interest_click', values);
-    else if (url.origin === location.origin && lessonOf(url.pathname)) send('lesson_select', values);
+    else if (isLocal && dest === '/trial/' && page !== dest) send('trial_guide_click', values);
+    else if (isLocal && dest === '/first-time/' && page !== dest) send('first_guide_click', values);
+    else if (isLocal && page === '/first-time/' && dest === page && ['#choose','#price','#reserve','#bring','#day','#questions'].includes(url.hash)) send('guide_section_click', { section_id:url.hash.slice(1) });
+    else if (isLocal && ((dest === '/lessons/shogakusei/' && url.hash === '#club') || (dest === '/lessons/club/' && page !== dest))) send('club_interest_click', values);
+    else if (isLocal && page !== dest && dest !== '/trial/' && lessonOf(dest)) send('lesson_select', values);
   });
   document.addEventListener('click', event => {
     const button = event.target.closest?.('[data-find-lesson]');
     if (button && ['oyako','shogakusei','oyatsu'].includes(button.dataset.findLesson)) send('lesson_finder_select', { lesson: button.dataset.findLesson });
   });
   // Fixed FAQ topic IDs only; never send answer text, photographs or personal inputs.
-  const faqTopics = new Set(["first-visit", "trial-date", "lesson-styles", "beginner", "knife", "focus", "parent-observation", "sibling-companion", "allergy", "booking", "latest", "fees", "membership-fees", "club", "cancel"]);
+  const faqTopics = new Set(["first-visit", "trial-date", "lesson-styles", "beginner", "knife", "focus", "parent-observation", "sibling-companion", "booking", "latest", "fees", "membership-fees", "club", "cancel"]);
   document.addEventListener('click', event => {
     const summary = event.target.closest?.('summary');
     const detail = summary?.parentElement;

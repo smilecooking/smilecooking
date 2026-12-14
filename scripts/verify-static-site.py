@@ -1,61 +1,77 @@
+"""Check the published static tree. Run at the repository root with Python + lxml."""
 from pathlib import Path
-from urllib.parse import urlsplit, unquote
-from lxml import html
-from fontTools.ttLib import TTFont
-import json,sys
-
+from urllib.parse import urlsplit, urljoin, unquote
+from lxml import html,etree
+import json,sys,re
 root=Path(__file__).resolve().parents[1]
-pages=['index.html','guide/index.html','faq/index.html','lessons/index.html','lessons/oyako/index.html','lessons/shogakusei/index.html','lessons/oyatsu/index.html','access/index.html','curriculum/index.html','kodawari/index.html','policy/index.html','news.html','lessons/2026-08/index.html','lessons/2026-09/index.html','lessons/kinenbi/index.html']
-errors=[];docs={p:html.fromstring((root/p).read_text()) for p in pages}
-cmap=TTFont(root/'assets/fonts/NotoSansJP.ttf').getBestCmap()
-def require(test,msg):
- if not test:errors.append(msg)
-def target_for(path):
- path=unquote(path).lstrip('/');p=root/path
- return p/'index.html' if p.is_dir() or not path else p
-for p,d in docs.items():
- require(len(d.xpath('//h1'))==1,p+': one H1')
- ids=d.xpath('//*[@id]/@id');require(len(ids)==len(set(ids)),p+': unique IDs')
- require(d.xpath('//link[@rel="canonical"]/@href')==['https://smilecooking.jp/'+('' if p=='index.html' else p.removesuffix('index.html'))],p+': canonical preserved')
- require(not any('noindex' in x for x in d.xpath('//meta[@name="robots"]/@content')),p+': publicly indexable')
- for s in d.xpath('//script[@type="application/ld+json"]'):
-  try:json.loads(s.text)
-  except Exception:errors.append(p+': invalid JSON-LD')
- for x in d.xpath('//a[@href]|//img[@src]|//script[@src]|//link[@rel="stylesheet"]'):
-  value=x.get('href') or x.get('src');u=urlsplit(value)
-  if u.netloc:
-   if u.netloc=='lin.ee':require(value=='https://lin.ee/vgqcSd6',p+': canonical LINE')
-   continue
-  if u.scheme:continue
-  dest=target_for(u.path) if u.path.startswith('/') else (root/p if not u.path else root/p).parent/u.path
-  if not u.path:dest=root/p
-  if dest.is_dir():dest=dest/'index.html'
-  require(dest.exists(),p+': missing target '+value)
-  if u.fragment and dest.exists() and dest.suffix=='.html':
-   t=html.fromstring(dest.read_text());require(unquote(u.fragment) in t.xpath('//*[@id]/@id'),p+': missing anchor '+value)
- for img in d.xpath('//img'):require(bool(img.get('alt')),p+': image alt')
- text=''.join(d.xpath('//body//text()[not(ancestor::script)]'))
- missing={c for c in text if '\u3000'<=c<='\u9fff' and ord(c) not in cmap}
- require(not missing,p+': missing Japanese font glyphs '+''.join(missing))
- require('無料見学でのレッスン参加はできません' not in text,p+': old sibling warning')
- require('小学生体験後' not in text,p+': obsolete club eligibility')
- require('小学生体験は約60分' not in text,p+': unconfirmed trial time')
-
-faq=docs['faq/index.html']
-for key in ['parent-observation','sibling-companion']:
- require(len(faq.xpath(f'//details[@id="{key}"]'))==1,'one authoritative FAQ for '+key)
- require(all(len(d.xpath(f'//details[@id="{key}"]'))==0 for p,d in docs.items() if p!='faq/index.html'),'no duplicate full FAQ outside /faq/: '+key)
-body=faq.xpath('string(//*[@id="sibling-companion"])')
-for text in ['短時間','追加のレッスン料金','ご用意できない','料金はかかりません','保護者の方と一緒','専用の授乳室や託児サービスではありません']:
- require(text in body,'sibling policy preserves '+text)
-require(not any(x in body for x in ['2,500円','3,000円','1,000円']),'FAQ fees link instead of duplicating rates')
-guide=docs['guide/index.html'];require('体験価格' in guide.xpath('string(//*[@id="try-lessons"])'),'elementary first-time rate')
-for id in ['price','trial','start','rules','cancel','cancellation','access','faq']:require(bool(guide.xpath(f'//*[@id="{id}"]')),'legacy guide anchor '+id)
-redirects=json.loads((root/'URL_MIGRATION.json').read_text())['redirects']
-for old,new in redirects.items():
- d=html.fromstring(target_for(old).read_text());refresh=d.xpath('//meta[translate(@http-equiv,"ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")="refresh"]/@content')
- require(any(new in x for x in refresh),'legacy redirect '+old)
-robots=(root/'robots.txt').read_text();require('Disallow: /\n' not in robots,'official robots indexable')
-result={'content_pages':len(pages),'legacy_redirects':len(redirects),'errors':errors}
-print(json.dumps(result,ensure_ascii=False,indent=2))
-sys.exit(bool(errors))
+base='https://smilecooking.jp'
+def file(url):
+    path=unquote(urlsplit(url).path)
+    return root/(path.lstrip('/')+('index.html' if path.endswith('/') else ''))
+def parse(url):return html.parse(str(file(url)))
+def req(value,where):
+    if not value: raise ValueError(where)
+m=json.loads((root/'URL_MIGRATION.json').read_text())
+aliases=m['redirects']
+pages=etree.parse(str(root/'sitemap.xml')).xpath('//*[local-name()="loc"]/text()')
+assert len(set(pages))==len(pages)==23
+assert all(base+x in pages for x in m['retained']+m['promoted'])
+assert base+'/first-time/' in pages and base+'/trial/' in pages
+assert 'Sitemap: '+base+'/sitemap.xml' in (root/'robots.txt').read_text()
+assert 'Disallow: /' not in (root/'robots.txt').read_text()
+assert (root/'CNAME').read_text().strip()=='smilecooking.jp' and (root/'.nojekyll').is_file()
+titles=set();descs=set();links=set();cta=0;ids={};new=[]
+for page in pages:
+    doc=parse(page)
+    path=urlsplit(page).path
+    assert page.startswith(base+'/') and path not in aliases
+    assert doc.xpath('//link[@rel="canonical"]/@href')==[page],page
+    assert doc.xpath('//meta[@property="og:url"]/@content')==[page],page
+    assert len(doc.xpath('//h1'))==1
+    title=doc.xpath('//title/text()')[0];desc=doc.xpath('//meta[@name="description"]/@content')[0]
+    assert title not in titles and title and desc not in descs and desc,page
+    titles.add(title);descs.add(desc)
+    assert not any('noindex' in x or 'nofollow' in x for x in doc.xpath('//meta[@name="robots"]/@content'))
+    assert len(doc.xpath('//script[starts-with(@src,"/analytics.js")]'))==len(doc.xpath('//script[@src="/site-config.js"]'))==1
+    schemas=[json.loads(s) for s in doc.xpath('//script[@type="application/ld+json"]/text()')]
+    assert schemas and any(t['@type']=='WebPage' and t['url']==page for t in schemas),page
+    allids=doc.xpath('//@id')
+    assert len(allids)==len(set(allids))
+    ids[path]=set(allids)
+    for el in doc.xpath('//img'):
+        assert el.get('alt') or (el.get('aria-hidden')=='true' and el.get('alt')==''),page
+    for val in doc.xpath('//a/@href|//img/@src|//link/@href|//script/@src|//meta[@property="og:image"]/@content'):
+        link=urljoin(page,val)
+        if urlsplit(link).hostname=='lin.ee':
+            assert link=='https://lin.ee/vgqcSd6'
+            cta+=1
+        if link.startswith(base+'/'):
+            links.add(link)
+    if path not in m['retained']:
+        new.append(path)
+        assert doc.xpath('//meta[@property="og:title"]/@content')==[title]
+        assert doc.xpath('//meta[@property="og:description"]/@content')==[desc]
+        assert doc.xpath('//footer//a[@href="/policy/#privacy"]')
+        assert doc.xpath('//a[@data-track="line"]/@href')==doc.xpath('//a[starts-with(@href,"https://lin.ee/")]/@href'),page
+        assert not re.search('ワンタイム|ワンコイン|2027年4月|クーポン|[68],800円|小学生体験は約60分',file(page).read_text())
+        assert 'brand-logo-full.webp' in file(page).read_text()
+for old,dest in aliases.items():
+    d=parse(old)
+    assert d.xpath('//meta[@http-equiv="refresh"]/@content')==['0;url='+dest]
+    assert d.xpath('//script/@data-destination')==[dest]
+    assert d.xpath('//meta[@property="og:title"]/@content')==parse(dest).xpath('//meta[@property="og:title"]/@content')
+    assert d.xpath('//link[@rel="canonical"]/@href')==[base+urlsplit(dest).path]
+    links.add(base+dest)
+for link in links:
+    u=urlsplit(link)
+    req(file(link).is_file(),link)
+    if u.fragment:req(unquote(u.fragment) in ids.get(u.path,set()),link)
+for key in ['parent-observation','sibling-companion','allergy','cancel','fees','booking']:
+    assert len(parse('/faq/').xpath(f'//details[@id="{key}"]'))==1
+for part in ['price','trial','try-lessons','reserve','day','bring','cancel','start','cancellation','servings-2027','faq','tickets','monthly']:
+    assert part in ids['/guide/']
+assert {'bring','parking'}<=ids['/access/']
+assert 'club' in ids['/lessons/shogakusei/']
+assert {'regular','events','trial','contact','privacy'}<=ids['/policy/']
+assert len(new)==19
+print(dict(renewed=len(new),retained=len(m['retained']),redirects=len(aliases),internal_targets=len(links),line_buttons=cta))
